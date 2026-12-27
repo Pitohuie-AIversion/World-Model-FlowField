@@ -214,3 +214,29 @@ def test_all_top_level_contracts_contain_schema_version(
     wp_d = wp.to_dict()
     assert wp_d["contract_type"] == "WorldPrediction"
     assert wp_d["schema_version"] == SCHEMA_VERSION_DEFAULT
+
+
+def test_header_defaults_do_not_mutate_input(sample_ground_truth_world_state: WorldState) -> None:
+    payload = sample_ground_truth_world_state.to_dict()
+    del payload["contract_type"], payload["schema_version"]
+    restored = WorldState.from_dict(payload)
+    assert restored.contract_type == "WorldState"
+    assert restored.schema_version == SCHEMA_VERSION_DEFAULT
+    assert "contract_type" not in payload and "schema_version" not in payload
+
+
+@pytest.mark.parametrize("key", ["schema_version", "contract_type"])
+def test_null_header_rejected(sample_ground_truth_world_state: WorldState, key: str) -> None:
+    payload = sample_ground_truth_world_state.to_dict()
+    payload[key] = None
+    with pytest.raises(SchemaMismatchError):
+        WorldState.from_dict(payload)
+
+
+@pytest.mark.parametrize("payload", [
+    '{"contract_type":"Other","contract_type":"WorldState"}',
+    '{"provenance":{"seed":2,"seed":3}}',
+])
+def test_ambiguous_json_rejected(payload: str) -> None:
+    with pytest.raises(InvalidInputError, match="Duplicate JSON key"):
+        WorldState.from_json(payload)

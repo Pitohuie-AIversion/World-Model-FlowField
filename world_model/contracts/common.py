@@ -36,6 +36,16 @@ def _reject_constant(c: str) -> None:
     raise InvalidInputError(f"Non-finite JSON constant '{c}' (NaN/Infinity) is forbidden in contract data.")
 
 
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Prevent duplicate keys from silently overriding earlier contract fields."""
+    obj: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in obj:
+            raise InvalidInputError(f"Duplicate JSON key {key!r} in contract data.")
+        obj[key] = value
+    return obj
+
+
 def assert_finite_values(val: Any) -> None:
     """Recursively ensure that no float value is NaN, +Inf, or -Inf."""
     if isinstance(val, float):
@@ -109,28 +119,24 @@ class ContractBase(BaseModel):
         else:
             expected_type = cls.__name__
 
-        provided_type = values.get("contract_type")
-        if provided_type is not None and provided_type != expected_type:
+        provided_type = values.get("contract_type", expected_type)
+        if provided_type != expected_type:
             raise SchemaMismatchError(
                 f"Contract type mismatch: expected '{expected_type}', got '{provided_type}'",
                 details={"expected": expected_type, "provided": provided_type},
             )
 
-        # Set default contract_type if not provided
+        provided_version = values.get("schema_version", SCHEMA_VERSION_DEFAULT)
+        if provided_version != SCHEMA_VERSION_DEFAULT:
+            raise SchemaMismatchError(
+                f"Schema version mismatch: expected '{SCHEMA_VERSION_DEFAULT}', got '{provided_version}'",
+                details={"expected": SCHEMA_VERSION_DEFAULT, "provided": provided_version},
+            )
+
+        # Pydantic supplies schema_version. Only inject a missing type into a fresh
+        # mapping, as callers may reuse the same payload after validation.
         if "contract_type" not in values:
-            values["contract_type"] = expected_type
-
-        # Check schema_version: fail closed on unsupported/mismatched version
-        provided_version = values.get("schema_version")
-        if provided_version is not None:
-            if provided_version != SCHEMA_VERSION_DEFAULT:
-                raise SchemaMismatchError(
-                    f"Schema version mismatch: expected '{SCHEMA_VERSION_DEFAULT}', got '{provided_version}'",
-                    details={"expected": SCHEMA_VERSION_DEFAULT, "provided": provided_version},
-                )
-        else:
-            values["schema_version"] = SCHEMA_VERSION_DEFAULT
-
+            return {**values, "contract_type": expected_type}
         return values
 
     def to_dict(self) -> dict[str, Any]:
@@ -164,7 +170,9 @@ class ContractBase(BaseModel):
         if not isinstance(json_str, (str, bytes)):
             raise InvalidInputError(f"Expected JSON str/bytes for {cls.__name__}, got {type(json_str)}")
         try:
-            data = json.loads(json_str, parse_constant=_reject_constant)
+            data = json.loads(
+                json_str, parse_constant=_reject_constant, object_pairs_hook=_unique_json_object
+            )
         except InvalidInputError:
             raise
         except Exception as e:
