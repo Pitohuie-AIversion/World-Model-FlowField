@@ -1,5 +1,7 @@
 """Tests for contract serialization, schema versioning, and format integrity."""
 
+import json
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -214,3 +216,75 @@ def test_all_top_level_contracts_contain_schema_version(
     wp_d = wp.to_dict()
     assert wp_d["contract_type"] == "WorldPrediction"
     assert wp_d["schema_version"] == SCHEMA_VERSION_DEFAULT
+
+
+def test_header_defaults_do_not_mutate_input(sample_ground_truth_world_state: WorldState) -> None:
+    payload = sample_ground_truth_world_state.to_dict()
+    del payload["contract_type"], payload["schema_version"]
+    restored = WorldState.from_dict(payload)
+    assert restored.contract_type == "WorldState"
+    assert restored.schema_version == SCHEMA_VERSION_DEFAULT
+    assert "contract_type" not in payload and "schema_version" not in payload
+
+
+@pytest.mark.parametrize("key", ["schema_version", "contract_type"])
+def test_null_header_rejected(sample_ground_truth_world_state: WorldState, key: str) -> None:
+    payload = sample_ground_truth_world_state.to_dict()
+    payload[key] = None
+    with pytest.raises(SchemaMismatchError):
+        WorldState.from_dict(payload)
+
+
+@pytest.mark.parametrize("payload", [
+    '{"contract_type":"Other","contract_type":"WorldState"}',
+    '{"provenance":{"seed":2,"seed":3}}',
+])
+def test_ambiguous_json_rejected(payload: str) -> None:
+    with pytest.raises(InvalidInputError, match="Duplicate JSON key"):
+        WorldState.from_json(payload)
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("method", ["to_dict", "to_json"])
+def test_export_rejects_non_finite_inline_data(
+    sample_ground_truth_world_state: WorldState, value: float, method: str
+) -> None:
+    """JSON-mode serialization must not silently replace an invalid measurement with null."""
+    state = sample_ground_truth_world_state
+    field = state.components.environment.fluid_state.fields["pressure"]
+    field.inline_value[1] = value
+    with pytest.raises(InvalidInputError, match="NaN/Infinity"):
+        getattr(state, method)()
+    assert field.inline_value[1] is value
+
+
+@pytest.mark.parametrize("value", ["NaN", "Infinity", "1e999"])
+def test_import_rejects_non_finite_coerced_lead_times(
+    sample_task_spec: TransitionTaskSpec, value: str
+) -> None:
+    payload = sample_task_spec.to_dict()
+    payload["target_time_policy"]["lead_times"] = [value]
+    with pytest.raises(InvalidInputError, match="NaN/Infinity"):
+        TransitionTaskSpec.from_json(json.dumps(payload))
+
+
+def test_import_rejects_non_finite_coerced_sample_weight(sample_predicted_world_state: WorldState) -> None:
+    prediction = WorldPrediction(
+        prediction_id=sample_predicted_world_state.lineage.parent_prediction_id,
+        request_id="req_weight",
+        trajectories=[PredictedTrajectory(states=[sample_predicted_world_state])],
+    )
+    payload = prediction.to_dict()
+    payload["trajectories"][0]["sample_weight"] = "-Infinity"
+    with pytest.raises(InvalidInputError, match="NaN/Infinity"):
+        WorldPrediction.from_dict(payload)
+
+
+def test_valid_state_roundtrip_preserves_text_and_input(sample_ground_truth_world_state: WorldState) -> None:
+    payload = sample_ground_truth_world_state.to_dict()
+    payload["quality"] = {"labels": ["NaN", "Infinity", None], "residual": 0.01}
+    original = deepcopy(payload)
+    state = WorldState.from_dict(payload)
+    assert WorldState.from_json(state.to_json()) == state
+    assert state.to_dict() == original
+    assert payload == original
