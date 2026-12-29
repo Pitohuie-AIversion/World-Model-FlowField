@@ -56,8 +56,11 @@ def assert_finite_values(val: Any) -> None:
     elif isinstance(val, dict):
         for v in val.values():
             assert_finite_values(v)
-    elif isinstance(val, (list, tuple, set)):
+    elif isinstance(val, (list, tuple, set, frozenset)):
         for v in val:
+            assert_finite_values(v)
+    elif isinstance(val, BaseModel):
+        for _, v in val:
             assert_finite_values(v)
 
 
@@ -141,6 +144,8 @@ class ContractBase(BaseModel):
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize contract to a JSON-compatible dictionary."""
+        # In JSON mode Pydantic may replace a non-finite float in an Any field with null.
+        assert_finite_values(self)
         d = self.model_dump(mode="json")
         assert_finite_values(d)
         return d
@@ -160,9 +165,12 @@ class ContractBase(BaseModel):
             raise InvalidInputError(f"Expected dict input for {cls.__name__}, got {type(data)}")
         assert_finite_values(data)
         try:
-            return cls.model_validate(data)
+            model = cls.model_validate(data)
         except ValidationError as e:
             raise InvalidInputError(f"Validation failed for {cls.__name__}: {e}") from e
+        # Numeric fields may coerce strings such as "1e999" to infinity.
+        assert_finite_values(model)
+        return model
 
     @classmethod
     def from_json(cls: type[T], json_str: str) -> T:
